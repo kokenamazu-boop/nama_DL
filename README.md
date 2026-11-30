@@ -10,7 +10,7 @@ YouTube・ニコニコ動画の一覧やプレイヤー、X（Twitter）の投�
 
 [配布用ZIPをダウンロード](https://github.com/kokenamazu-boop/nama_DL/releases/download/v1.15.0/nama_DL-Windows-v1.15.0.zip)
 
-上のリンクから **`nama_DL-Windows-v1.15.0.zip`** を保存し、「すべて展開」したフォルダーの **`START_HERE.html`** を開いてください。配布はGitHub Releasesで行います。同じリリースページにある **`nama_DL-Windows-v1.14.0.zip.sha256.txt`** がZIPのSHA-256です（確認方法は「警告が出たとき」参照）。旧バージョンは [Releasesの一覧](https://github.com/kokenamazu-boop/nama_DL/releases) から取得できます。
+上のリンクから **`nama_DL-Windows-v1.15.0.zip`** を保存し、「すべて展開」したフォルダーの **`START_HERE.html`** を開いてください。配布はGitHub Releasesで行います。同じリリースページにある **`nama_DL-Windows-v1.15.0.zip.sha256.txt`** がZIPのSHA-256です（確認方法は「警告が出たとき」参照）。旧バージョンは [Releasesの一覧](https://github.com/kokenamazu-boop/nama_DL/releases) から取得できます。
 
 ## 主な機能
 
