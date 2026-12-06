@@ -1,4 +1,4 @@
-import json, math, os, re, struct, subprocess, sys, threading, tempfile
+import json, math, os, re, struct, subprocess, sys, threading, tempfile, urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 ROOT=Path(__file__).resolve().parent
@@ -167,6 +167,7 @@ def command(url,cookie=None,playlist=False,destination=None,options=None,partial
     fields='id,title,width,height,format_id,uploader,artist,channel,upload_date,description,webpage_url'
     if partial:fields+=',duration,section_start,section_end'
     args+=['--print','before_dl:VBMETA:%(.{'+fields+'})j']
+    args+=['--print','before_dl:VBTHUMB:%(.{id,thumbnails})j']
     if o['media']=='thumbnail':args+=['--skip-download','--write-thumbnail','--ignore-no-formats-error']
     elif o['media']=='audio':args+=['-f','ba/b']
     else:args+=['-f','bv*+ba/b' if partial else 'bv*,ba/b','--format-sort-force','-S','res,fps,br','--print','before_dl:画質: %(resolution)s / %(format_id)s']
@@ -296,6 +297,36 @@ def png_image(source):
     if not output.is_file():raise RuntimeError('PNG変換後のファイルが見つかりません')
     return output
 
+def clean_thumbnail_url(thumbnails):
+    # Niconico's ogp image (served from goptim.video.nimg.jp) has a play button
+    # baked into it. When that variant is present, pick the best clean one.
+    thumbs=[t for t in thumbnails or [] if isinstance(t,dict) and isinstance(t.get('url'),str)]
+    if not any('goptim.video.nimg.jp' in t['url'] for t in thumbs):return None
+    candidates=[t for t in thumbs if 'goptim.video.nimg.jp' not in t['url']]
+    if not candidates:return None
+    def score(t):
+        try:area=int(t.get('width') or 0)*int(t.get('height') or 0)
+        except (TypeError,ValueError):area=0
+        return (area,t.get('preference') or 0)
+    return max(candidates,key=score)['url']
+
+def fetch_thumbnail(url,directory):
+    suffix=Path(urlsplit(url).path).suffix.lower()
+    if suffix not in ('.png','.jpg','.jpeg','.webp'):suffix='.jpg'
+    target=Path(directory)/('clean-thumb'+suffix)
+    request=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
+    with urllib.request.urlopen(request,timeout=30) as response:data=response.read(20_000_001)
+    if len(data)>20_000_000:raise RuntimeError('サムネイル画像が大きすぎます')
+    if not data:raise RuntimeError('サムネイル画像が空です')
+    target.write_bytes(data)
+    return target
+
+def clean_thumbnail_for(info,thumb_meta,directory):
+    url=clean_thumbnail_url(thumb_meta.get(str((info or {}).get('id'))))
+    if not url:return None
+    try:return fetch_thumbnail(url,directory)
+    except Exception:return None
+
 def tag_values(meta):
     return {key:str(value)[:2000].replace(chr(0),'') for key,value in {'title':meta.get('title'),'artist':meta.get('artist') or meta.get('uploader') or meta.get('channel'),'date':meta.get('upload_date'),'description':meta.get('description'),'comment':meta.get('webpage_url')}.items() if value is not None}
 
@@ -348,14 +379,14 @@ def can_copy_video(source,video):
 def can_copy_audio(audio):
     return bool(audio and audio.get('codec_name')=='aac' and audio.get('profile')=='LC' and audio.get('channels') in (1,2) and 32000<=int(audio.get('sample_rate') or 0)<=96000)
 
-def convert_file(source, progress, output_dir=None, options=None, record=None, audio_source=None, source_info=None, audio_info=None, verified=None):
+def convert_file(source, progress, output_dir=None, options=None, record=None, audio_source=None, source_info=None, audio_info=None, verified=None, clean_thumb=None):
     source=Path(source).resolve()
     if not source.is_file():raise ValueError('ファイルが見つかりません: '+str(source))
     o=options_for(options)
     target=Path(output_dir) if output_dir is not None else source.parent
     target.mkdir(parents=True,exist_ok=True)
     output=unique_path(target/(title_name((record or {}).get('title') or source.stem,target)+'.mp4'))
-    thumb=thumbnail_path(source)
+    thumb=Path(clean_thumb) if clean_thumb else thumbnail_path(source)
     metadata={}
     if o['embedThumbnail'] and thumb.is_file():thumb=png_image(thumb)
     if o['embedThumbnail'] and not thumb.is_file():raise RuntimeError('サムネイルを取得できないため埋め込めません。元動画は残します。')
@@ -518,7 +549,7 @@ def _download_attempt(m,partial=False):
         o=options_for(m.get('options'));playlist=bool(m.get('playlist'))
         stage=destination/'.VideoButton-work'/uuid.uuid4().hex
         stage.mkdir(parents=True)
-        files=[];tail=[];download_errors=[];expected=set();records={};item_meta={}
+        files=[];tail=[];download_errors=[];expected=set();records={};item_meta={};thumb_meta={}
         with tempfile.TemporaryDirectory(prefix='VideoButton-') as tmp:
             cookie=None
             if m.get('cookies'):
@@ -526,6 +557,8 @@ def _download_attempt(m,partial=False):
             def line(text):
                 if text.startswith('VBMETA:'):
                     record=json.loads(text[7:]);item_meta[str(record.get('id'))]=record
+                elif text.startswith('VBTHUMB:'):
+                    data=json.loads(text[8:]);thumb_meta[str(data.get('id'))]=data.get('thumbnails')
                 elif text.startswith('VBEXPECT:'):expected.add(json.loads(text[9:]))
                 elif text.startswith('VBRESULT:'):
                     record=json.loads(text[9:]);file=record.get('filepath')
@@ -570,6 +603,8 @@ def _download_attempt(m,partial=False):
             try:
                 checked={}
                 if o['media']=='thumbnail':
+                    clean=clean_thumbnail_for(info,thumb_meta,directory)
+                    if clean is not None:source=clean
                     png=png_image(source);output=unique_path(target/(title_name(info.get('title') or source.stem,target)+'.png'))
                     checked=probe(png)
                     if not any(x.get('codec_name')=='png' for x in checked['streams']):raise RuntimeError('PNG画像の確認に失敗しました')
@@ -590,7 +625,8 @@ def _download_attempt(m,partial=False):
                         v=next(x for x in data['streams'] if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic'))
                         info={**info,'width':v.get('width'),'height':v.get('height'),'format_id':'+'.join(str(records.get(file,{}).get('format_id') or Path(file).stem) for file in group)}
                         send('progress',prefix+quality_summary(info))
-                        output=convert_file(source,lambda t:send('progress',prefix+t),target,local_options,info,audio,source_info=data,audio_info=audio_pair[1] if audio_pair else None,verified=checked)
+                        clean=clean_thumbnail_for(info,thumb_meta,directory) if local_options['embedThumbnail'] else None
+                        output=convert_file(source,lambda t:send('progress',prefix+t),target,local_options,info,audio,source_info=data,audio_info=audio_pair[1] if audio_pair else None,verified=checked,clean_thumb=clean)
                         video=next((x for x in checked['streams'] if x.get('codec_type')=='video' and not x.get('disposition',{}).get('attached_pic')),{})
                         quality_results.append(str(info.get('id'))+': 取得 '+str(info.get('width'))+'×'+str(info.get('height'))+' → MP4 '+str(video.get('width'))+'×'+str(video.get('height'))+' / '+checked['save_mode'])
                 if partial:
@@ -693,7 +729,7 @@ def main():
             size=struct.unpack('<I',read_exact(4))[0]
             if size>2*1024*1024:break
             m=json.loads(read_exact(size))
-            if m.get('action')=='hello':send('hello','',version='1.15.0')
+            if m.get('action')=='hello':send('hello','',version='1.15.1')
             elif m.get('action')=='chooseFolder':
                 if picker and picker.is_alive():send('folderNotice','フォルダー選択画面はすでに開いています。')
                 else:
